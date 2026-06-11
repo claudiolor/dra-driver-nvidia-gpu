@@ -51,6 +51,51 @@ spec:
       securityContext:
         {{- toYaml .Values.kubeletPlugin.podSecurityContext | nindent 8 }}
       initContainers:
+      - name: driver-root-setup
+        image: ubuntu:noble
+        securityContext:
+          privileged: true
+        command: [bash, -c]
+        args:
+        - |-
+          DRIVER_READY_FILE="/run/nvidia/validations/driver-ready"
+          TARGET_DRIVER_ROOT="/run/nvidia/driver"
+
+          # Wait for GPU operator to create driver-ready file
+          echo "Waiting for ${DRIVER_READY_FILE} ..."
+          while [ ! -f "${DRIVER_READY_FILE}" ]; do
+            sleep 5
+          done
+
+          # Read actual driver root from GPU operator validation file
+          ACTUAL_DRIVER_ROOT=$(grep '^NVIDIA_DRIVER_ROOT=' "${DRIVER_READY_FILE}" | cut -d= -f2)
+          if [ -z "${ACTUAL_DRIVER_ROOT}" ]; then
+            echo "NVIDIA_DRIVER_ROOT not found in ${DRIVER_READY_FILE}, exiting"
+            exit 1
+          fi
+
+          echo "GPU operator reports driver root: ${ACTUAL_DRIVER_ROOT}"
+
+          # Nothing to do if already at target location
+          if [ "${ACTUAL_DRIVER_ROOT}" = "${TARGET_DRIVER_ROOT}" ]; then
+            echo "Driver root already at ${TARGET_DRIVER_ROOT}, nothing to mount"
+            exit 0
+          fi
+
+          host_driver_root="/host-root/$(basename "${ACTUAL_DRIVER_ROOT%/}")"
+          # Create target directory and bind-mount actual driver root there.
+          mkdir -p "${TARGET_DRIVER_ROOT}"
+          mount --rbind "${host_driver_root}" "${TARGET_DRIVER_ROOT}"
+          mount -o remount,exec "${TARGET_DRIVER_ROOT}"
+          echo "Bind-mounted ${host_driver_root} -> ${TARGET_DRIVER_ROOT}"
+        volumeMounts:
+        - name: host-run-nvidia
+          mountPath: /run/nvidia
+          mountPropagation: Bidirectional
+        - name: host-root
+          mountPath: /host-root
+          mountPropagation: HostToContainer
+          readOnly: true
       - name: init-container
         image: {{ include "dra-driver-nvidia-gpu.fullimage" . }}
         securityContext:
@@ -313,11 +358,11 @@ spec:
         - name: driver-root
           mountPath: /driver-root
           mountPropagation: HostToContainer
-        {{- if and .Values.featureGates (and (hasKey .Values.featureGates "PassthroughSupport") .Values.featureGates.PassthroughSupport) }}
         - name: host-root
           mountPath: /host-root
           mountPropagation: HostToContainer
           readOnly: true
+        {{- if and .Values.featureGates (and (hasKey .Values.featureGates "PassthroughSupport") .Values.featureGates.PassthroughSupport) }}
         - name: sysfs
           mountPath: /sys/
           mountPropagation: Bidirectional
@@ -336,6 +381,10 @@ spec:
       - name: cdi
         hostPath:
           path: /var/run/cdi
+      - name: host-run-nvidia
+        hostPath:
+          path: /run/nvidia
+          type: DirectoryOrCreate
       - name: driver-root-parent
         hostPath:
           # If nvidiaDriverRoot == "/" then its parent is itself. Otherwise, get
@@ -358,13 +407,13 @@ spec:
           path: {{ .Values.altProcDevices }}
           type: File
       {{- end }}
-      {{- if and .Values.featureGates (and (hasKey .Values.featureGates "PassthroughSupport") .Values.featureGates.PassthroughSupport) }}
-      # This is the root filesystem of the host. This is used to execute the required
-      # system commands on the host. For example, to check if a gpu's device node is free.
       - name: host-root
         hostPath:
           path: /
           type: Directory
+      {{- if and .Values.featureGates (and (hasKey .Values.featureGates "PassthroughSupport") .Values.featureGates.PassthroughSupport) }}
+      # This is the root filesystem of the host. This is used to execute the required
+      # system commands on the host. For example, to check if a gpu's device node is free.
       - name: sysfs
         hostPath:
           path: /sys/
