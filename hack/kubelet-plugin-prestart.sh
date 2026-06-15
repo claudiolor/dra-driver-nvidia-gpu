@@ -11,6 +11,23 @@ if [ -z "$NVIDIA_DRIVER_ROOT" ]; then
     export NVIDIA_DRIVER_ROOT="/"
 fi
 
+if [ "${GPU_OPERATOR_DRIVER_ROOT_DISCOVERY_ENABLED}" == "true" ]; then
+    DRIVER_READY_FILE="/driver-root-parent/run/nvidia/validations/driver-ready"
+
+    # Wait for GPU operator to create driver-ready file
+    echo "Waiting for ${DRIVER_READY_FILE} ..."
+    while [ ! -f "${DRIVER_READY_FILE}" ]; do
+        sleep 5
+    done
+
+    # Read actual driver root from GPU operator validation file
+    NVIDIA_DRIVER_ROOT=$(grep '^NVIDIA_DRIVER_ROOT=' "${DRIVER_READY_FILE}" | cut -d= -f2)
+    if [ -z "${NVIDIA_DRIVER_ROOT}" ]; then
+        echo "NVIDIA_DRIVER_ROOT not found in ${DRIVER_READY_FILE}, exiting"
+        exit 1
+    fi
+fi
+
 # Remove trailing slash (if existing) and get last path element.
 _driver_root_path="/driver-root-parent/$(basename "${NVIDIA_DRIVER_ROOT%/}")"
 

@@ -58,6 +58,8 @@ spec:
         env:
         - name: NVIDIA_DRIVER_ROOT
           value: "{{ .Values.nvidiaDriverRoot }}"
+        - name: GPU_OPERATOR_DRIVER_ROOT_DISCOVERY_ENABLED
+          value: "{{ .Values.gpuOperatorDriverRootDiscoveryEnabled }}"
         # Use runc: explicit "void"; otherwise we inherit "all".
         - name: NVIDIA_VISIBLE_DEVICES
           value: void
@@ -66,6 +68,12 @@ spec:
         - name: KUBELET_PLUGINS_DIRECTORY_PATH
           value: {{ .Values.kubeletPlugin.kubeletPluginsDirectoryPath | quote }}
         volumeMounts:
+        - name: driver-location
+          mountPath: /driver-location
+        - name: prestart-script
+          mountPath: /usr/bin/kubelet-plugin-prestart.sh
+          subPath: kubelet-plugin-prestart.sh
+          readOnly: true
         - name: driver-root-parent
           mountPath: /driver-root-parent
           {{- if eq "/" .Values.nvidiaDriverRoot }}
@@ -90,6 +98,7 @@ spec:
         command: ["bash", "-c"]
         args:
         - |-
+          ln -s "$(cat /driver-location/driver-root-path.txt)" /driver-root
           # Conditionally mask the params file to prevent this container from
           # recreating any missing GPU device nodes. This is necessary, for
           # example, when running under nvkind to limit the set GPUs governed
@@ -179,6 +188,8 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
         volumeMounts:
+        - name: driver-location
+          mountPath: /driver-location
         - name: plugins-registry
           mountPath: {{ .Values.kubeletPlugin.kubeletRegistrarDirectoryPath | quote }}
         - name: plugins
@@ -186,10 +197,15 @@ spec:
           mountPropagation: Bidirectional
         - name: cdi
           mountPath: /var/run/cdi
+        {{- if not .Values.gpuOperatorDriverRootDiscoveryEnabled }}
         - name: driver-root
           mountPath: /driver-root
           readOnly: true
           mountPropagation: HostToContainer
+        {{- else }}
+        - name: driver-root-parent
+          mountPath: /driver-root-parent
+        {{- end }}
         {{- if .Values.altProcDevices }}
         - name: alt-proc-devices
           mountPath: /alt-proc-devices
@@ -207,6 +223,7 @@ spec:
         command: ["bash", "-c"]
         args:
         - |-
+          ln -s "$(cat /driver-location/driver-root-path.txt)" /driver-root
           # Conditionally mask the params file to prevent this container from
           # recreating any missing GPU device nodes. This is necessary, for
           # example, when running under nvkind to limit the set GPUs governed
@@ -302,6 +319,8 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
         volumeMounts:
+        - name: driver-location
+          mountPath: /driver-location
         - name: plugins-registry
           mountPath: {{ .Values.kubeletPlugin.kubeletRegistrarDirectoryPath | quote }}
         - name: plugins
@@ -309,9 +328,14 @@ spec:
           mountPropagation: Bidirectional
         - name: cdi
           mountPath: /var/run/cdi
+        {{- if not .Values.gpuOperatorDriverRootDiscoveryEnabled }}
         - name: driver-root
           mountPath: /driver-root
           mountPropagation: HostToContainer
+        {{- else }}
+        - name: driver-root-parent
+          mountPath: /driver-root-parent
+        {{- end }}
         {{- if and .Values.featureGates (and (hasKey .Values.featureGates "PassthroughSupport") .Values.featureGates.PassthroughSupport) }}
         - name: host-root
           mountPath: /host-root
@@ -326,6 +350,8 @@ spec:
         {{- end }}
       {{- end }}
       volumes:
+      - name: driver-location
+        emptyDir: {}
       - name: plugins-registry
         hostPath:
           path: {{ .Values.kubeletPlugin.kubeletRegistrarDirectoryPath | quote }}
@@ -335,6 +361,10 @@ spec:
       - name: cdi
         hostPath:
           path: /var/run/cdi
+      - name: prestart-script
+        configMap:
+          name: {{ include "dra-driver-nvidia-gpu.name" . }}-kubelet-plugin-prestart
+          defaultMode: 0755
       - name: driver-root-parent
         hostPath:
           # If nvidiaDriverRoot == "/" then its parent is itself. Otherwise, get
@@ -347,10 +377,12 @@ spec:
           path: {{ dir (trimSuffix "/" .Values.nvidiaDriverRoot) }}
           {{- end }}
           type: DirectoryOrCreate
+      {{- if not .Values.gpuOperatorDriverRootDiscoveryEnabled }}
       - name: driver-root
         hostPath:
           path: {{ .Values.nvidiaDriverRoot }}
           type: DirectoryOrCreate
+      {{- end }}
       {{- if .Values.altProcDevices }}
       - name: alt-proc-devices
         hostPath:
